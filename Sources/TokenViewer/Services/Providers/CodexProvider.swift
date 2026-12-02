@@ -138,7 +138,7 @@ final class CodexProvider: UsageProvider {
     // MARK: - Response Parsing
 
     private func number(_ value: Any?) -> Double? {
-        if let n = value as? NSNumber, !(n is Bool) { return n.doubleValue }
+        if let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { return n.doubleValue }
         if let s = value as? String { return Double(s) }
         return nil
     }

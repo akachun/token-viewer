@@ -200,10 +200,7 @@ final class ClaudeProvider: UsageProvider {
 
         let buckets: [Bucket] = root.compactMap { key, value in
             guard let obj = value as? [String: Any] else { return nil }
-            let util: Double?
-            if let n = obj["utilization"] as? NSNumber, !(n is Bool) { util = n.doubleValue }
-            else if let str = obj["utilization"] as? String { util = Double(str) }
-            else { util = nil }
+            let util = number(obj["utilization"])
             guard let util else { return nil }
             let label = Self.knownBuckets.first { $0.id == key }?.label
                 ?? key.replacingOccurrences(of: "seven_day", with: "주간")
@@ -215,10 +212,19 @@ final class ClaudeProvider: UsageProvider {
         .sorted { (order($0.id), $0.id) < (order($1.id), $1.id) }
 
         // If any bucket is > 1.0, the API is returning 0...100 percentage values.
-        // If all values are 0...1 and at least one is fractional (0 < v < 1), it's 0...1 fraction scale.
-        // Otherwise (e.g. integers 0 or 1), default to 0...100 percentage scale (Claude's standard format).
+        // Guard against small <1% extra_usage percentages (e.g. 0.18 for $1.08/$700) flipping isFractionScale.
+        var extraIndicatesPercentScale = false
+        if let em = extraUsageAmounts(root: root), em.limit > 0,
+           let eb = buckets.first(where: { $0.id == "extra_usage" }), eb.util > 0 {
+            let actualPercent = em.used / em.limit * 100.0
+            let actualFraction = em.used / em.limit
+            if abs(eb.util - actualPercent) < abs(eb.util - actualFraction) {
+                extraIndicatesPercentScale = true
+            }
+        }
         let allUtils = buckets.map(\.util)
-        let isFractionScale = !allUtils.contains(where: { $0 > 1.0 })
+        let isFractionScale = !extraIndicatesPercentScale
+            && !allUtils.contains(where: { $0 > 1.0 })
             && allUtils.contains(where: { $0 > 0.0 && $0 < 1.0 })
 
         var windows = buckets.map {
@@ -242,7 +248,7 @@ final class ClaudeProvider: UsageProvider {
     // MARK: - Extra usage (monthly spend)
 
     private func number(_ value: Any?) -> Double? {
-        if let n = value as? NSNumber, !(n is Bool) { return n.doubleValue }
+        if let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { return n.doubleValue }
         if let s = value as? String { return Double(s) }
         return nil
     }
@@ -270,11 +276,18 @@ final class ClaudeProvider: UsageProvider {
         guard let money = extraUsageAmounts(root: root) else { return }
         let reached = (root["extra_usage"] as? [String: Any])?["spend_limit_reached"] as? Bool == true
         let label = "추가 사용량 (월) \(formatMoney(money.used, money.currency))/\(formatMoney(money.limit, money.currency))"
+        let exactRemaining: Double? = money.limit > 0
+            ? (reached ? 0.0 : max(0, min(1, 1 - money.used / money.limit)))
+            : nil
         if let idx = windows.firstIndex(where: { $0.id == "extra_usage" }) {
             let w = windows[idx]
-            windows[idx] = UsageWindow(id: w.id, label: label, remainingFraction: reached ? 0 : w.remainingFraction, resetsAt: w.resetsAt)
-        } else if money.limit > 0 {
-            let remaining = reached ? 0 : max(0, min(1, 1 - money.used / money.limit))
+            windows[idx] = UsageWindow(
+                id: w.id,
+                label: label,
+                remainingFraction: exactRemaining ?? (reached ? 0 : w.remainingFraction),
+                resetsAt: w.resetsAt
+            )
+        } else if let remaining = exactRemaining {
             windows.append(UsageWindow(id: "extra_usage", label: label, remainingFraction: remaining, resetsAt: nil))
         }
     }
