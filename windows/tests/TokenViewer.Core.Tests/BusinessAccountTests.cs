@@ -172,6 +172,26 @@ public class ClaudeExtraUsageTests
             Org, DateTimeOffset.Now);
         Assert.Equal(0, Assert.Single(reached.Windows).RemainingPercent);
     }
+
+    [Fact]
+    public void SmallPercentExtraUsage_IsNotMisreadAsFractionScale()
+    {
+        // Regression: $1.08 / $700 = 0.154% used (API reports utilization: 0.18 on 0..100 scale).
+        // Must NOT treat 0.18 as 18% (82% remaining).
+        const string smallSpendJson = """
+            {"five_hour":null,"seven_day":null,
+             "extra_usage":{"is_enabled":true,"monthly_limit":70000,"used_credits":108.0,"utilization":0.18,
+               "currency":"USD","decimal_places":2,"spend_limit_reached":false},
+             "spend":{"used":{"amount_minor":108,"currency":"USD","exponent":2},
+               "limit":{"amount_minor":70000,"currency":"USD","exponent":2},"percent":0}}
+            """;
+
+        var snap = ClaudeProvider.ParseUsage(smallSpendJson, Org, DateTimeOffset.Now);
+
+        var w = Assert.Single(snap.Windows);
+        Assert.Equal("추가 사용량 (월) $1.08/$700", w.Label);
+        Assert.Equal(100, w.RemainingPercent);
+    }
 }
 
 public class CodexBusinessTests

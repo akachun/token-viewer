@@ -195,9 +195,23 @@ public sealed class ClaudeProvider : IUsageProvider
             .ToList();
 
         // If any bucket is > 1.0, the API returns 0...100 percentages. If all values are within 0...1 and at
-        // least one is fractional, it's a 0...1 fraction. Otherwise (e.g. integers 0 or 1) assume 0...100.
+        // least one is fractional, it's a 0...1 fraction — EXCEPT when extra_usage has dollar amounts showing
+        // that a small fractional utilization (e.g. 0.15 for $1.08/$700 = 0.15%) is already on the 0...100 scale.
+        var extraMoney = ParseExtraUsageAmounts(root);
+        var extraIndicatesPercentScale = false;
+        if (extraMoney is { Limit: > 0 } em &&
+            buckets.FirstOrDefault(b => b.Id == "extra_usage") is { Id: not null, Util: > 0 } eb)
+        {
+            var actualPercent = em.Used / em.Limit * 100.0;
+            var actualFraction = em.Used / em.Limit;
+            if (Math.Abs(eb.Util - actualPercent) < Math.Abs(eb.Util - actualFraction))
+                extraIndicatesPercentScale = true;
+        }
+
         var allUtils = buckets.Select(b => b.Util).ToList();
-        var isFractionScale = !allUtils.Any(u => u > 1.0) && allUtils.Any(u => u is > 0.0 and < 1.0);
+        var isFractionScale = !extraIndicatesPercentScale
+            && !allUtils.Any(u => u > 1.0)
+            && allUtils.Any(u => u is > 0.0 and < 1.0);
 
         var windows = buckets
             .Select(b => new UsageWindow(
@@ -255,15 +269,21 @@ public sealed class ClaudeProvider : IUsageProvider
         var extra = Json.Obj(root["extra_usage"]);
         var reached = extra?["spend_limit_reached"]?.GetValueKind() == JsonValueKind.True;
         var label = $"추가 사용량 (월) {FormatMoney(money.Used, money.Currency)}/{FormatMoney(money.Limit, money.Currency)}";
+        var exactRemaining = money.Limit > 0
+            ? (reached ? 0.0 : Math.Clamp(1.0 - money.Used / money.Limit, 0.0, 1.0))
+            : (double?)null;
 
         var idx = windows.FindIndex(w => w.Id == "extra_usage");
         if (idx >= 0)
         {
-            windows[idx] = windows[idx] with { Label = label, RemainingFraction = reached ? 0 : windows[idx].RemainingFraction };
+            windows[idx] = windows[idx] with
+            {
+                Label = label,
+                RemainingFraction = exactRemaining ?? (reached ? 0 : windows[idx].RemainingFraction)
+            };
         }
-        else if (money.Limit > 0)
+        else if (exactRemaining is { } remaining)
         {
-            var remaining = reached ? 0 : Math.Clamp(1.0 - money.Used / money.Limit, 0.0, 1.0);
             windows.Add(new UsageWindow("extra_usage", label, remaining, null));
         }
     }
