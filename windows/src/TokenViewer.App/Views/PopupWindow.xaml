@@ -55,12 +55,12 @@
                     <!-- Actions -->
                     <DockPanel Margin="0,4,0,0" LastChildFill="False">
                         <TextBlock Text="{Binding LastUpdatedText}" FontSize="10.5" Opacity="0.5" VerticalAlignment="Center" />
-                        <Button DockPanel.Dock="Right" Content="로그인" Command="{Binding LoginCommand}" Padding="10,3"
+                        <Button DockPanel.Dock="Right" Content="{Binding LoginButtonText}" Command="{Binding LoginCommand}" Padding="10,3"
                                 Visibility="{Binding LoginVisibility}" />
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Visibility="{Binding SignedInVisibility}">
                             <Button Content="새로고침" Command="{Binding RefreshCommand}" Padding="8,3" Margin="0,0,4,0" />
                             <Button Content="대시보드" Command="{Binding OpenDashboardCommand}" Padding="8,3" Margin="0,0,4,0" />
-                            <Button Content="로그아웃" Command="{Binding SignOutCommand}" Padding="8,3" />
+                            <Button Content="{Binding SignOutButtonText}" Command="{Binding SignOutCommand}" Padding="8,3" />
                         </StackPanel>
                     </DockPanel>
                 </StackPanel>

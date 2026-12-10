@@ -88,7 +88,7 @@ public sealed class TrayIconManager : IDisposable
     private ContextMenu BuildContextMenu()
     {
         var menu = new ContextMenu();
-        menu.Items.Add(MenuItem("지금 새로고침", async () => await _monitor.RefreshAllAsync()));
+        menu.Items.Add(MenuItem("지금 새로고침", async () => await _monitor.RefreshAllAsync(userInitiated: true)));
         menu.Items.Add(MenuItem("설정...", _openSettings));
         var widgetItem = new MenuItem { Header = "플로팅 위젯 표시", IsCheckable = true };
         menu.Opened += (_, _) => widgetItem.IsChecked = _settings.WidgetEnabled;

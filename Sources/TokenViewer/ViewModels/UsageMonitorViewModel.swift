@@ -56,7 +56,7 @@ final class UsageMonitorViewModel: ObservableObject {
         await refreshAll()
     }
 
-    func refreshAll() async {
+    func refreshAll(userInitiated: Bool = false) async {
         if settings.demoModeEnabled {
             applyDemoSnapshots()
             return
@@ -68,18 +68,23 @@ final class UsageMonitorViewModel: ObservableObject {
         await withTaskGroup(of: Void.self) { group in
             for providerType in ProviderType.allCases {
                 group.addTask { @MainActor in
-                    await self.refresh(providerType)
+                    await self.refresh(providerType, userInitiated: userInitiated)
                 }
             }
         }
     }
 
-    func refresh(_ providerType: ProviderType) async {
+    func refresh(_ providerType: ProviderType, userInitiated: Bool = true) async {
         if settings.demoModeEnabled {
             applyDemoSnapshots()
             return
         }
         guard let provider = providers[providerType] else { return }
+
+        if providerType == .gemini {
+            await refreshGemini(userInitiated: userInitiated)
+            return
+        }
 
         var current = snapshot(for: providerType)
         current.isLoading = true
@@ -131,6 +136,43 @@ final class UsageMonitorViewModel: ObservableObject {
         }
     }
 
+    private var refreshingGemini = false
+
+    private func refreshGemini(userInitiated: Bool) async {
+        guard !refreshingGemini else { return }
+
+        let previous = snapshot(for: .gemini)
+        let cached = geminiProvider.cachedUsage()
+        if !userInitiated || !cached.authStatus.isAuthenticated {
+            guard previous.authStatus != .authenticating,
+                  cached.lastUpdated != previous.lastUpdated || cached.authStatus != previous.authStatus else { return }
+            snapshots[.gemini] = cached
+            if previous.lastUpdated != nil, previous.windows != cached.windows {
+                NotificationService.shared.evaluateThresholdAlert(snapshot: cached, settings: settings)
+            }
+            return
+        }
+
+        refreshingGemini = true
+        defer { refreshingGemini = false }
+        var loading = cached
+        loading.isLoading = true
+        snapshots[.gemini] = loading
+        do {
+            let updated = try await geminiProvider.fetchUsage()
+            guard snapshot(for: .gemini).isLoading else { return }
+            snapshots[.gemini] = updated
+            if previous.windows != updated.windows {
+                NotificationService.shared.evaluateThresholdAlert(snapshot: updated, settings: settings)
+            }
+        } catch {
+            guard snapshot(for: .gemini).isLoading else { return }
+            var failed = cached
+            failed.errorMessage = error.localizedDescription
+            snapshots[.gemini] = failed
+        }
+    }
+
     func startLogin(for providerType: ProviderType) {
         var current = snapshot(for: providerType)
         current.authStatus = .authenticating
@@ -146,6 +188,10 @@ final class UsageMonitorViewModel: ObservableObject {
     }
 
     func handleLoginCancelled(for providerType: ProviderType) {
+        if providerType == .gemini {
+            if !refreshingGemini { snapshots[.gemini] = geminiProvider.cachedUsage() }
+            return
+        }
         Task {
             guard let provider = providers[providerType] else { return }
             let hasSession = await provider.hasStoredSession()

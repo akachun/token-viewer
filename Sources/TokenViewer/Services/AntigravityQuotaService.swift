@@ -1,304 +1,143 @@
 import Foundation
 
-/// Parsed quota result returned by the local Antigravity `language_server` Connect RPC (`GetUserStatus`).
 struct AntigravityQuotaResult: Codable {
-    let accountLabel: String?
-    let planName: String?
     let windows: [UsageWindow]
     let fetchedAt: Date
 }
 
-enum AntigravityError: LocalizedError {
-    case notRunning
-    case noListeningPorts
-    case rpcFailed(String)
+/// Reads quota from the official CLI or its documented statusLine payload.
+enum AntigravityQuotaService {
+    static let statusFile = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/TokenViewer/antigravity-status.json")
 
-    var errorDescription: String? {
-        switch self {
-        case .notRunning:
-            return "Antigravity IDE가 실행 중이 아닙니다. Antigravity를 실행하면 자동으로 잔여량을 동기화합니다."
-        case .noListeningPorts:
-            return "Antigravity 로컬 서버 포트를 찾을 수 없습니다."
-        case .rpcFailed(let detail):
-            return "Antigravity 로컬 상태 조회 실패: \(detail)"
-        }
-    }
-}
-
-/// Discovers the running local Antigravity `language_server` process and queries `GetUserStatus`
-/// over localhost Connect RPC (zero OAuth setup, zero billing, works with personal Google AI plans).
-final class AntigravityQuotaService: @unchecked Sendable {
-    static let shared = AntigravityQuotaService()
-
-    private let session: URLSession
-
-    private init() {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 3.0
-        config.timeoutIntervalForResource = 5.0
-        self.session = URLSession(configuration: config, delegate: LocalhostTLSDelegate(), delegateQueue: nil)
+    struct Bucket: Decodable {
+        var id: String?
+        var window: String?
+        var remaining_fraction: Double?
+        var reset_time: String?
+        var disabled: Bool?
     }
 
-    /// Returns true if an Antigravity `language_server` process with a CSRF token is currently running.
-    func isAntigravityRunning() async -> Bool {
-        await Task.detached(priority: .utility) {
-            self.findLanguageServerProcess() != nil
-        }.value
-    }
-
-    /// Queries the local Antigravity language server for current Gemini model quotas and plan info.
-    func fetchQuota() async throws -> AntigravityQuotaResult {
-        let processInfo: (pid: String, csrfToken: String)? = await Task.detached(priority: .utility) {
-            self.findLanguageServerProcess()
-        }.value
-
-        guard let processInfo else {
-            throw AntigravityError.notRunning
-        }
-
-        let ports: [Int] = await Task.detached(priority: .utility) {
-            self.findListeningPorts(pid: processInfo.pid)
-        }.value
-
-        guard !ports.isEmpty else {
-            throw AntigravityError.noListeningPorts
-        }
-
-        var lastError: Error = AntigravityError.rpcFailed("응답하는 포트가 없습니다.")
-
-        for port in ports {
-            for scheme in ["https", "http"] {
-                do {
-                    let result = try await callGetUserStatus(
-                        scheme: scheme,
-                        port: port,
-                        csrfToken: processInfo.csrfToken
-                    )
-                    return result
-                } catch {
-                    lastError = error
+    private struct Report: Decodable {
+        struct Command: Decodable {
+            struct ReportData: Decodable {
+                struct Group: Decodable {
+                    let name: String
+                    let buckets: [Bucket]
                 }
+                let groups: [Group]
             }
+            let name: String
+            let data: ReportData?
         }
-
-        throw lastError
+        let status: String
+        let command: Command?
     }
 
-    // MARK: - Process & Port Discovery
-
-    private func findLanguageServerProcess() -> (pid: String, csrfToken: String)? {
-        guard let output = runShell("/bin/ps", arguments: ["-axww", "-o", "pid=,command="]) else {
-            return nil
-        }
-
-        let csrfRegex = try? NSRegularExpression(pattern: #"--csrf_token[=\s]+([^\s]+)"#)
-
-        for line in output.components(separatedBy: .newlines) {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            guard !trimmed.isEmpty,
-                  trimmed.contains("language_server"),
-                  trimmed.contains("--csrf_token"),
-                  !trimmed.contains("grep") else {
-                continue
-            }
-
-            let parts = trimmed.split(maxSplits: 1, whereSeparator: { $0.isWhitespace })
-            guard parts.count == 2 else { continue }
-            let pid = String(parts[0])
-            let command = String(parts[1])
-
-            let nsRange = NSRange(command.startIndex..., in: command)
-            if let match = csrfRegex?.firstMatch(in: command, range: nsRange),
-               match.numberOfRanges > 1,
-               let tokenRange = Range(match.range(at: 1), in: command) {
-                return (pid, String(command[tokenRange]))
-            }
-        }
-        return nil
+    static func parseReport(_ data: Data, at date: Date) throws -> AntigravityQuotaResult {
+        let report = try JSONDecoder().decode(Report.self, from: data)
+        guard report.status == "SUCCESS", report.command?.name == "usage",
+              let groups = report.command?.data?.groups else { throw CLIError.usageFailed }
+        return AntigravityQuotaResult(windows: sorted(groups.flatMap { group in
+            group.buckets.compactMap { makeWindow(id: $0.id, bucket: $0, group: group.name) }
+        }), fetchedAt: date)
     }
 
-    private func findListeningPorts(pid: String) -> [Int] {
-        guard let output = runShell("/usr/sbin/lsof", arguments: ["-nP", "-a", "-p", pid, "-iTCP", "-sTCP:LISTEN"]) else {
-            return []
-        }
-
-        let portRegex = try? NSRegularExpression(pattern: #":(\d+)\s+\(LISTEN\)"#)
-        var ports = Set<Int>()
-        for line in output.components(separatedBy: .newlines) {
-            let nsRange = NSRange(line.startIndex..., in: line)
-            if let match = portRegex?.firstMatch(in: line, range: nsRange),
-               match.numberOfRanges > 1,
-               let range = Range(match.range(at: 1), in: line),
-               let port = Int(line[range]) {
-                ports.insert(port)
-            }
-        }
-        return ports.sorted()
+    static func parseStatusLine(_ data: Data, at date: Date) throws -> AntigravityQuotaResult {
+        let buckets = try JSONDecoder().decode([String: Bucket].self, from: data)
+        return AntigravityQuotaResult(windows: sorted(buckets.compactMap {
+            makeWindow(id: $0.key, bucket: $0.value, group: nil)
+        }), fetchedAt: date)
     }
 
-    private func runShell(_ executable: String, arguments: [String]) -> String? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = arguments
-
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-
-        do {
-            try process.run()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            return String(data: data, encoding: .utf8)
-        } catch {
-            return nil
+    private static func makeWindow(id: String?, bucket: Bucket, group: String?) -> UsageWindow? {
+        guard let id, id == "gemini" || id.hasPrefix("gemini-"), bucket.disabled != true,
+              let fraction = bucket.remaining_fraction, (0...1).contains(fraction) else { return nil }
+        let cadence = bucket.window ?? id.split(separator: "-").last.map(String.init)
+        let name: String
+        if let group {
+            name = group == "Gemini Models" ? "Gemini" : group
+        } else if let cadence, id.hasSuffix("-" + cadence) {
+            name = id.dropLast(cadence.count + 1).replacingOccurrences(of: "-", with: " ").capitalized
+        } else {
+            name = id.replacingOccurrences(of: "-", with: " ").capitalized
         }
+        let period = ["5h": "5시간", "weekly": "주간"][cadence ?? ""]
+        return UsageWindow(id: id, label: period.map { "\(name) · \($0)" } ?? name,
+                           remainingFraction: fraction, resetsAt: DateParser.parseISO8601(bucket.reset_time))
     }
 
-    // MARK: - Connect RPC Call & Parsing
-
-    private func callGetUserStatus(
-        scheme: String,
-        port: Int,
-        csrfToken: String
-    ) async throws -> AntigravityQuotaResult {
-        guard let url = URL(string: "\(scheme)://127.0.0.1:\(port)/exa.language_server_pb.LanguageServerService/GetUserStatus") else {
-            throw AntigravityError.rpcFailed("잘못된 로컬 URL")
-        }
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("1", forHTTPHeaderField: "Connect-Protocol-Version")
-        request.setValue(csrfToken, forHTTPHeaderField: "X-Codeium-Csrf-Token")
-        request.httpBody = #"{"metadata":{"ideName":"antigravity","extensionName":"antigravity","locale":"en"}}"#.data(using: .utf8)
-
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse,
-              (200...299).contains(http.statusCode) else {
-            let code = (response as? HTTPURLResponse)?.statusCode ?? -1
-            throw AntigravityError.rpcFailed("HTTP \(code)")
-        }
-
-        return try parseUserStatus(data: data)
+    private static func sorted(_ windows: [UsageWindow]) -> [UsageWindow] {
+        func priority(_ id: String) -> Int { id == "gemini-5h" ? 0 : id == "gemini-weekly" ? 1 : 2 }
+        return windows.sorted { (priority($0.id), $0.id) < (priority($1.id), $1.id) }
     }
 
-    private func parseUserStatus(data: Data) throws -> AntigravityQuotaResult {
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let userStatus = root["userStatus"] as? [String: Any] else {
-            throw AntigravityError.rpcFailed("userStatus 필드를 찾을 수 없습니다.")
-        }
-
-        let email = userStatus["email"] as? String ?? userStatus["name"] as? String
-        let planStatus = userStatus["planStatus"] as? [String: Any]
-        let planInfo = planStatus?["planInfo"] as? [String: Any]
-        let planName = (planInfo?["planName"] as? String)
-            ?? (planInfo?["teamsTier"] as? String)
-            ?? "Antigravity"
-
-        var windows: [UsageWindow] = []
-
-        if let cascade = userStatus["cascadeModelConfigData"] as? [String: Any],
-           let configs = cascade["clientModelConfigs"] as? [[String: Any]] {
-            windows = extractGeminiWindows(from: configs)
-        }
-
-        // Fallback to prompt credits if model configs didn't contain quotaInfo
-        if windows.isEmpty,
-           let planStatus,
-           let available = planStatus["availablePromptCredits"] as? Double,
-           let monthly = planInfo?["monthlyPromptCredits"] as? Double,
-           monthly > 0 {
-            windows.append(UsageWindow(
-                id: "antigravity-credits",
-                label: "Prompt Credits",
-                remainingFraction: min(max(available / monthly, 0.0), 1.0),
-                resetsAt: nil
-            ))
-        }
-
-        return AntigravityQuotaResult(
-            accountLabel: email,
-            planName: planName,
-            windows: windows,
-            fetchedAt: Date()
-        )
-    }
-
-    /// Groups Gemini model buckets cleanly (Pro / Flash / Other Gemini) while avoiding duplicate shared pools.
-    private func extractGeminiWindows(from configs: [[String: Any]]) -> [UsageWindow] {
-        var geminiPro: (label: String, rem: Double, reset: Date?)?
-        var geminiFlash: (label: String, rem: Double, reset: Date?)?
-        var fallbackModels: [UsageWindow] = []
-
-        for config in configs {
-            guard let label = config["label"] as? String,
-                  let quotaInfo = config["quotaInfo"] as? [String: Any] else {
-                continue
-            }
-
-            // Some responses omit remainingFraction when 0.0 (exhausted)
-            let rem = (quotaInfo["remainingFraction"] as? Double) ?? 0.0
-            let reset = DateParser.parseISO8601(quotaInfo["resetTime"] as? String)
-            let lower = label.lowercased()
-
-            if lower.contains("gemini") {
-                if lower.contains("flash") {
-                    if geminiFlash == nil || rem < (geminiFlash?.rem ?? 1.0) {
-                        geminiFlash = ("Gemini Flash", rem, reset)
-                    }
-                } else {
-                    if geminiPro == nil || rem < (geminiPro?.rem ?? 1.0) {
-                        let cleanName = lower.contains("pro") ? "Gemini Pro" : label
-                        geminiPro = (cleanName, rem, reset)
-                    }
-                }
-            } else {
-                fallbackModels.append(UsageWindow(
-                    id: label,
-                    label: label,
-                    remainingFraction: rem,
-                    resetsAt: reset
-                ))
-            }
-        }
-
-        var result: [UsageWindow] = []
-        if let pro = geminiPro {
-            result.append(UsageWindow(id: "ag-gemini-pro", label: pro.label, remainingFraction: pro.rem, resetsAt: pro.reset))
-        }
-        if let flash = geminiFlash {
-            result.append(UsageWindow(id: "ag-gemini-flash", label: flash.label, remainingFraction: flash.rem, resetsAt: flash.reset))
-        }
-        if result.isEmpty {
-            // If no explicit "Gemini" label was present, show up to 2 unique buckets
-            var seen = Set<String>()
-            for win in fallbackModels {
-                let sig = "\(win.remainingPercent)-\(Int(win.resetsAt?.timeIntervalSince1970 ?? 0))"
-                if seen.insert(sig).inserted {
-                    result.append(win)
-                }
-                if result.count >= 2 { break }
-            }
-        }
+    static func readStatusLine(since enabledAt: Date) -> AntigravityQuotaResult? {
+        guard let values = try? statusFile.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
+              let date = values.contentModificationDate, date >= enabledAt,
+              let size = values.fileSize, size < 256_000,
+              let data = try? Data(contentsOf: statusFile),
+              let result = try? parseStatusLine(data, at: date), !result.windows.isEmpty else { return nil }
         return result
     }
-}
 
-/// Accepts self-signed TLS certificates ONLY for localhost (`127.0.0.1` / `localhost`) Antigravity RPC calls.
-private final class LocalhostTLSDelegate: NSObject, URLSessionDelegate, @unchecked Sendable {
-    func urlSession(
-        _ session: URLSession,
-        didReceive challenge: URLAuthenticationChallenge,
-        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-    ) {
-        let host = challenge.protectionSpace.host
-        if (host == "127.0.0.1" || host == "localhost"),
-           challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-           let trust = challenge.protectionSpace.serverTrust {
-            completionHandler(.useCredential, URLCredential(trust: trust))
-        } else {
-            completionHandler(.performDefaultHandling, nil)
+    static func fetchQuota() async throws -> AntigravityQuotaResult {
+        try await Task.detached(priority: .utility) {
+            try parseReport(runUsage(), at: Date())
+        }.value
+    }
+
+    private static func runUsage() throws -> Data {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
+        let searchPaths = [home.appendingPathComponent(".local/bin").path, "/opt/homebrew/bin", "/usr/local/bin"]
+            + path.split(separator: ":").map(String.init).filter { $0.hasPrefix("/") }
+        guard let executable = searchPaths.map({ URL(fileURLWithPath: $0).appendingPathComponent("agy") })
+            .first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) else {
+            throw CLIError.notInstalled
+        }
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let output = directory.appendingPathComponent("usage.json")
+        try Data().write(to: output)
+        let handle = try FileHandle(forWritingTo: output)
+        defer { try? handle.close() }
+
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = ["usage", "--json"]
+        process.currentDirectoryURL = directory
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = handle
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+
+        let deadline = ProcessInfo.processInfo.systemUptime + 20
+        while process.isRunning && ProcessInfo.processInfo.systemUptime < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        if process.isRunning {
+            process.terminate()
+            throw CLIError.timeout
+        }
+        guard process.terminationStatus == 0,
+              let size = try output.resourceValues(forKeys: [.fileSizeKey]).fileSize, size < 256_000 else {
+            throw CLIError.usageFailed
+        }
+        return try Data(contentsOf: output)
+    }
+
+    enum CLIError: LocalizedError {
+        case notInstalled, timeout, usageFailed
+        var errorDescription: String? {
+            switch self {
+            case .notInstalled: return "Antigravity CLI를 설치한 뒤 터미널에서 agy를 실행해 주세요."
+            case .timeout: return "Antigravity CLI 조회 시간이 초과되었습니다."
+            case .usageFailed: return "Antigravity CLI 조회에 실패했습니다. 터미널에서 agy 사용 버전과 Google 로그인을 확인해 주세요."
+            }
         }
     }
 }

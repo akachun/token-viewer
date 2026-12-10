@@ -55,7 +55,7 @@ struct ProviderCardView: View {
                     .buttonStyle(.borderless)
                     .help("새로고침")
                 } else {
-                    Button("로그인", action: onLogin)
+                    Button(snapshot.provider == .gemini ? "연결" : "로그인", action: onLogin)
                         .buttonStyle(.borderedProminent)
                         .tint(snapshot.provider.accentColor)
                         .controlSize(.small)
@@ -69,7 +69,8 @@ struct ProviderCardView: View {
                         quotaWindowRow(window)
                     }
                 }
-            } else if let error = snapshot.errorMessage {
+            }
+            if let error = snapshot.errorMessage {
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 11))
@@ -94,6 +95,11 @@ struct ProviderCardView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if snapshot.provider == .gemini, let time = snapshot.lastUpdated {
+                Text("마지막 수신: \(time.formatted(date: .abbreviated, time: .shortened))")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
         }
         .padding(12)
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.65))
@@ -109,10 +115,10 @@ struct ProviderCardView: View {
             }
             Divider()
             if snapshot.authStatus.isAuthenticated {
-                Button("다시 로그인", action: onLogin)
-                Button("로그아웃", role: .destructive, action: onSignOut)
+                Button(snapshot.provider == .gemini ? "연결 설정" : "다시 로그인", action: onLogin)
+                Button(snapshot.provider == .gemini ? "연결 해제" : "로그아웃", role: .destructive, action: onSignOut)
             } else {
-                Button("로그인", action: onLogin)
+                Button(snapshot.provider == .gemini ? "연결" : "로그인", action: onLogin)
             }
         }
     }

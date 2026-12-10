@@ -103,95 +103,52 @@ public class CodexParsingTests
     }
 }
 
-public class GeminiParsingTests
-{
-    [Fact]
-    public void BuildWindows_PicksMostConstrainedProAndFlash()
-    {
-        var buckets = GeminiProvider.ParseQuotaBuckets("""
-            {"buckets":[
-              {"modelId":"gemini-2.5-pro","remainingFraction":0.8,"resetTime":"2026-11-23T00:00:00Z"},
-              {"modelId":"gemini-3-pro-preview","remainingFraction":0.4},
-              {"modelId":"gemini-2.5-flash","remainingFraction":0.95},
-              {"modelId":"gemini-embedding","remainingFraction":1.0},
-              {"modelId":"no-fraction"}
-            ]}
-            """);
-
-        var windows = GeminiProvider.BuildWindows(buckets);
-
-        Assert.Equal(["gemini-pro", "gemini-flash", "gemini-embedding"], windows.Select(w => w.Id));
-        Assert.Equal(40, windows[0].RemainingPercent);
-        Assert.Equal(95, windows[1].RemainingPercent);
-    }
-
-    [Theory]
-    [InlineData("g1-ultra-tier", "Google AI Ultra")]
-    [InlineData("standard-tier", "Gemini Standard")]
-    [InlineData("free-tier", "Gemini Free")]
-    public void FormatTier(string raw, string expected) => Assert.Equal(expected, GeminiProvider.FormatTier(raw));
-
-    [Fact]
-    public void ExtractGoogleErrorMessage_PrefersStatusAndMessage()
-    {
-        Assert.Equal("[PERMISSION_DENIED] nope",
-            GeminiProvider.ExtractGoogleErrorMessage("""{"error":{"status":"PERMISSION_DENIED","message":"nope"}}"""));
-        Assert.Equal("plain", GeminiProvider.ExtractGoogleErrorMessage("plain"));
-    }
-}
-
 public class AntigravityParsingTests
 {
-    private static readonly DateTimeOffset Now = new(2026, 11, 22, 12, 0, 0, TimeSpan.Zero);
+    private static readonly DateTimeOffset Now = new(2026, 12, 10, 8, 0, 0, TimeSpan.Zero);
 
     [Fact]
-    public void ParsesModelConfigsIntoProAndFlash()
+    public void ReportKeepsSeparateGeminiCadencesAndZero()
     {
-        const string json = """
-            {"userStatus":{"email":"me@gmail.com",
-              "planStatus":{"planInfo":{"planName":"Google AI Pro"}},
-              "cascadeModelConfigData":{"clientModelConfigs":[
-                {"label":"Gemini 3 Pro (High)","quotaInfo":{"remainingFraction":0.6,"resetTime":"2026-11-22T17:00:00Z"}},
-                {"label":"Gemini 3 Pro (Low)","quotaInfo":{"remainingFraction":0.7}},
-                {"label":"Gemini 3 Flash","quotaInfo":{}},
-                {"label":"Claude Sonnet 4.5","quotaInfo":{"remainingFraction":1.0}}
-              ]}}}
-            """;
+        var result = AntigravityQuotaService.ParseReport("""
+            {"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+              {"name":"Gemini Models","buckets":[
+                {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.9521,"reset_time":"2026-12-13T11:25:56Z"},
+                {"id":"gemini-5h","window":"5h","remaining_fraction":0},
+                {"id":"gemini-missing","window":"5h"},
+                {"id":"gemini-disabled","window":"5h","remaining_fraction":0,"disabled":true}
+              ]},
+              {"name":"Claude and GPT models","buckets":[{"id":"3p-5h","remaining_fraction":1}]}
+            ]}}}
+            """, Now);
 
-        var result = AntigravityQuotaService.ParseUserStatus(json, Now);
-
-        Assert.Equal("me@gmail.com", result.AccountLabel);
-        Assert.Equal("Google AI Pro", result.PlanName);
-        Assert.Equal(2, result.Windows.Count);
-        Assert.Equal("Gemini Pro", result.Windows[0].Label);
-        Assert.Equal(60, result.Windows[0].RemainingPercent);
-        Assert.Equal("Gemini Flash", result.Windows[1].Label);
-        Assert.Equal(0, result.Windows[1].RemainingPercent); // missing remainingFraction = exhausted
+        Assert.Equal(Now, result.FetchedAt);
+        Assert.Equal(["gemini-5h", "gemini-weekly"], result.Windows.Select(w => w.Id));
+        Assert.Equal(0, result.Windows[0].RemainingPercent);
+        Assert.Equal(95, result.Windows[1].RemainingPercent);
+        Assert.Equal(new DateTimeOffset(2026, 12, 13, 11, 25, 56, TimeSpan.Zero), result.Windows[1].ResetsAt);
     }
 
     [Fact]
-    public void FallsBackToPromptCredits_AcceptingStringNumbers()
+    public void StatusLineUsesStableIdsAndDoesNotTreatMissingFractionAsZero()
     {
-        const string json = """
-            {"userStatus":{"planStatus":{"availablePromptCredits":"250","planInfo":{"monthlyPromptCredits":1000}}}}
-            """;
-        var result = AntigravityQuotaService.ParseUserStatus(json, Now);
-        Assert.Equal("antigravity-credits", Assert.Single(result.Windows).Id);
-        Assert.Equal(25, result.Windows[0].RemainingPercent);
+        var result = AntigravityQuotaService.ParseStatusLine("""
+            {"gemini-weekly":{"remaining_fraction":0.95},
+             "gemini-5h":{"remaining_fraction":0.15},
+             "gemini-argon-weekly":{"remaining_fraction":0.78},
+             "gemini-missing":{"remaining_amount":12},
+             "3p-5h":{"remaining_fraction":1}}
+            """, Now);
+
+        Assert.Equal(["gemini-5h", "gemini-weekly", "gemini-argon-weekly"], result.Windows.Select(w => w.Id));
+        Assert.Equal("Gemini · 5시간", result.Windows[0].Label);
+        Assert.Equal("Gemini Argon · 주간", result.Windows[2].Label);
     }
 
     [Fact]
-    public void MissingUserStatus_Throws()
+    public void FailedReportDoesNotProduceAnEmptySuccessfulSnapshot()
     {
-        var e = Assert.Throws<AntigravityException>(() => AntigravityQuotaService.ParseUserStatus("{}", Now));
-        Assert.Equal(AntigravityErrorKind.RpcFailed, e.Kind);
+        Assert.Throws<InvalidDataException>(() =>
+            AntigravityQuotaService.ParseReport("""{"status":"ERROR","error":"authentication required"}""", Now));
     }
-
-    [Theory]
-    [InlineData(@"C:\Users\me\AppData\Local\Programs\Antigravity\language_server_windows_x64.exe --csrf_token abc-123 --port 0", "abc-123")]
-    [InlineData(@"""C:\x\language_server_windows_x64.exe"" --csrf_token=""tok""", "tok")]
-    [InlineData(@"C:\x\other.exe --csrf_token abc", null)]
-    [InlineData(@"C:\x\language_server.exe --port 1", null)]
-    public void ExtractCsrfToken(string commandLine, string? expected) =>
-        Assert.Equal(expected, AntigravityQuotaService.ExtractCsrfToken(commandLine));
 }

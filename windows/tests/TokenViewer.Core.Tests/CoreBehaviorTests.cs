@@ -156,7 +156,7 @@ public class SettingsTests
         {
             var store = new JsonKeyValueStore(path);
             store.SetBool("flag", true);
-            store.Set("cache", new AntigravityQuotaResult("me", "Pro",
+            store.Set("cache", new AntigravityQuotaResult(
                 [new UsageWindow("ag-gemini-pro", "Gemini Pro", 0.5, null)], DateTimeOffset.UnixEpoch));
 
             var reopened = new JsonKeyValueStore(path);
@@ -196,17 +196,5 @@ public class TrayTextTests
         var demo = DemoData.Snapshots(DateTimeOffset.Now)[ProviderType.Claude];
         Assert.Equal("18", TrayText.IconValue(demo, new AppSettings()));
         Assert.Equal("82", TrayText.IconValue(demo, new AppSettings { MetricMode = QuotaMetricMode.Used }));
-    }
-}
-
-public class OAuthQueryTests
-{
-    [Fact]
-    public void ParseQuery_DecodesValues()
-    {
-        var q = GoogleOAuthService.ParseQuery("/oauth2callback?code=4%2F0Ab&state=xyz&scope=a+b");
-        Assert.Equal("4/0Ab", q["code"]);
-        Assert.Equal("xyz", q["state"]);
-        Assert.Equal("a b", q["scope"]);
     }
 }

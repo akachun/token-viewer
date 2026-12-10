@@ -76,9 +76,3 @@ public interface IKeyValueStore
     void Set<T>(string key, T value);
     void Remove(string key);
 }
-
-/// <summary>Opens a URL in the user's default browser.</summary>
-public interface IBrowserLauncher
-{
-    void Open(string url);
-}

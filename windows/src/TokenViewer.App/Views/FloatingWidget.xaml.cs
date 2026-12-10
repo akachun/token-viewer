@@ -162,7 +162,7 @@ public partial class FloatingWidget : Window
 
     // MARK: - Context menu
 
-    private async void OnRefreshClick(object sender, RoutedEventArgs e) => await _monitor.RefreshAllAsync();
+    private async void OnRefreshClick(object sender, RoutedEventArgs e) => await _monitor.RefreshAllAsync(userInitiated: true);
 
     private void OnOpenPopupClick(object sender, RoutedEventArgs e) => _openPopup();
 

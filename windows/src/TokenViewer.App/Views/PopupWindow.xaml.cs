@@ -74,7 +74,7 @@ public partial class PopupWindow : Window
     private void UpdateDemoBadge() =>
         DemoBadge.Visibility = _monitor.Settings.DemoModeEnabled ? Visibility.Visible : Visibility.Collapsed;
 
-    private async void OnRefreshAllClick(object sender, RoutedEventArgs e) => await _monitor.RefreshAllAsync();
+    private async void OnRefreshAllClick(object sender, RoutedEventArgs e) => await _monitor.RefreshAllAsync(userInitiated: true);
 
     private void OnSettingsClick(object sender, RoutedEventArgs e)
     {

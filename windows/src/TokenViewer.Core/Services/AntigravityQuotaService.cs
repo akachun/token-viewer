@@ -1,204 +1,148 @@
-using System.Text;
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Text.Json;
-using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
+using System.Text.Json.Serialization;
 using TokenViewer.Core.Models;
 using TokenViewer.Core.Providers;
 
 namespace TokenViewer.Core.Services;
 
-/// <summary>Parsed quota result from the local Antigravity <c>language_server</c> (<c>GetUserStatus</c>).</summary>
-public sealed record AntigravityQuotaResult(
-    string? AccountLabel,
-    string? PlanName,
-    IReadOnlyList<UsageWindow> Windows,
-    DateTimeOffset FetchedAt);
+public sealed record AntigravityQuotaResult(IReadOnlyList<UsageWindow> Windows, DateTimeOffset FetchedAt);
 
-public enum AntigravityErrorKind
+/// <summary>Reads quota from the official CLI or its documented statusLine payload.</summary>
+public static class AntigravityQuotaService
 {
-    NotRunning,
-    NoListeningPorts,
-    RpcFailed,
-}
+    private const int MaxResultSize = 256_000;
+    public static string StatusFile => Path.Combine(AppPaths.LocalDir, "antigravity-status.json");
 
-public sealed class AntigravityException : Exception
-{
-    public AntigravityErrorKind Kind { get; }
+    private sealed record Bucket(
+        string? Id, string? Window,
+        [property: JsonPropertyName("remaining_fraction")] double? RemainingFraction,
+        [property: JsonPropertyName("reset_time")] string? ResetTime,
+        bool? Disabled);
 
-    public AntigravityException(AntigravityErrorKind kind, string? detail = null) : base(kind switch
+    private sealed record Group(string Name, Bucket[] Buckets);
+    private sealed record ReportData(Group[]? Groups);
+    private sealed record Command(string Name, ReportData? Data);
+    private sealed record Report(string Status, Command? Command);
+
+    public static AntigravityQuotaResult ParseReport(string json, DateTimeOffset date)
     {
-        AntigravityErrorKind.NotRunning => "Antigravity IDE가 실행 중이 아닙니다. Antigravity를 실행하면 자동으로 잔여량을 동기화합니다.",
-        AntigravityErrorKind.NoListeningPorts => "Antigravity 로컬 서버 포트를 찾을 수 없습니다.",
-        _ => $"Antigravity 로컬 상태 조회 실패: {detail}",
-    })
-    {
-        Kind = kind;
-    }
-}
+        var report = JsonSerializer.Deserialize<Report>(json, JsonDefaults.Options);
+        if (report is not { Status: "SUCCESS", Command: { Name: "usage", Data.Groups: { } groups } })
+            throw new InvalidDataException("Antigravity CLI 사용량 보고서를 받지 못했습니다.");
 
-public sealed record LanguageServerProcess(int Pid, string CsrfToken);
-
-/// <summary>
-/// OS-specific discovery of the Antigravity language server. On Windows this uses WMI
-/// (process command lines) and <c>GetExtendedTcpTable</c> (listening ports), replacing
-/// <c>ps</c> / <c>lsof</c> on macOS.
-/// </summary>
-public interface ILanguageServerProbe
-{
-    LanguageServerProcess? FindLanguageServer();
-    IReadOnlyList<int> FindListeningPorts(int pid);
-}
-
-/// <summary>
-/// Queries the local Antigravity <c>language_server</c> over localhost Connect RPC
-/// (no OAuth setup or billing; works with personal Google AI plans).
-/// </summary>
-public sealed class AntigravityQuotaService
-{
-    private static readonly Regex CsrfRegex = new(@"--csrf_token[=\s]+""?([^\s""]+)", RegexOptions.Compiled);
-
-    private readonly ILanguageServerProbe _probe;
-    private readonly HttpClient _http;
-
-    /// <param name="localhostHttp">
-    /// An HttpClient that accepts the language server's self-signed certificate for 127.0.0.1 only,
-    /// with a short timeout (~3s).
-    /// </param>
-    public AntigravityQuotaService(ILanguageServerProbe probe, HttpClient localhostHttp)
-    {
-        _probe = probe;
-        _http = localhostHttp;
+        return Result(groups.SelectMany(group => group.Buckets.Select(
+            bucket => MakeWindow(bucket.Id, bucket, group.Name))), date);
     }
 
-    /// <summary>Extracts the CSRF token from a language_server command line, if present.</summary>
-    public static string? ExtractCsrfToken(string commandLine)
+    public static AntigravityQuotaResult ParseStatusLine(string json, DateTimeOffset date)
     {
-        if (!commandLine.Contains("language_server", StringComparison.OrdinalIgnoreCase)) return null;
-        var m = CsrfRegex.Match(commandLine);
-        return m.Success ? m.Groups[1].Value : null;
+        var buckets = JsonSerializer.Deserialize<Dictionary<string, Bucket?>>(json, JsonDefaults.Options) ?? [];
+        return Result(buckets.Select(entry => entry.Value is { } bucket ? MakeWindow(entry.Key, bucket, null) : null), date);
     }
 
-    public Task<bool> IsRunningAsync() => Task.Run(() => _probe.FindLanguageServer() is not null);
-
-    public async Task<AntigravityQuotaResult> FetchQuotaAsync()
+    private static UsageWindow? MakeWindow(string? id, Bucket bucket, string? group)
     {
-        var process = await Task.Run(_probe.FindLanguageServer)
-            ?? throw new AntigravityException(AntigravityErrorKind.NotRunning);
+        if (id is null || (id != "gemini" && !id.StartsWith("gemini-", StringComparison.Ordinal))
+            || bucket.Disabled == true || bucket.RemainingFraction is not (>= 0 and <= 1))
+            return null;
 
-        var ports = await Task.Run(() => _probe.FindListeningPorts(process.Pid));
-        if (ports.Count == 0) throw new AntigravityException(AntigravityErrorKind.NoListeningPorts);
-
-        Exception lastError = new AntigravityException(AntigravityErrorKind.RpcFailed, "응답하는 포트가 없습니다.");
-        foreach (var port in ports)
+        var cadence = bucket.Window ?? id[(id.LastIndexOf('-') + 1)..];
+        var name = group == "Gemini Models" ? "Gemini" : group;
+        if (name is null)
         {
-            foreach (var scheme in new[] { "https", "http" })
-            {
-                try
-                {
-                    return await CallGetUserStatusAsync(scheme, port, process.CsrfToken);
-                }
-                catch (Exception e) when (e is HttpRequestException or TaskCanceledException or AntigravityException or JsonException)
-                {
-                    lastError = e;
-                }
-            }
+            var suffix = "-" + cadence;
+            var modelId = id.EndsWith(suffix, StringComparison.Ordinal) ? id[..^suffix.Length] : id;
+            name = System.Globalization.CultureInfo.InvariantCulture.TextInfo.ToTitleCase(modelId.Replace('-', ' '));
         }
-        throw lastError;
-    }
-
-    private async Task<AntigravityQuotaResult> CallGetUserStatusAsync(string scheme, int port, string csrfToken)
-    {
-        var url = $"{scheme}://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/GetUserStatus";
-        using var req = new HttpRequestMessage(HttpMethod.Post, url)
+        var label = cadence switch
         {
-            Content = new StringContent(
-                """{"metadata":{"ideName":"antigravity","extensionName":"antigravity","locale":"en"}}""",
-                Encoding.UTF8,
-                "application/json"),
+            "5h" => $"{name} · 5시간",
+            "weekly" => $"{name} · 주간",
+            _ => name,
         };
-        req.Headers.Add("Connect-Protocol-Version", "1");
-        req.Headers.Add("X-Codeium-Csrf-Token", csrfToken);
-
-        using var resp = await _http.SendAsync(req);
-        if (!resp.IsSuccessStatusCode)
-            throw new AntigravityException(AntigravityErrorKind.RpcFailed, $"HTTP {(int)resp.StatusCode}");
-
-        return ParseUserStatus(await resp.Content.ReadAsStringAsync(), DateTimeOffset.Now);
+        return new UsageWindow(id, label, bucket.RemainingFraction.Value, DateParser.ParseIso8601(bucket.ResetTime));
     }
 
-    public static AntigravityQuotaResult ParseUserStatus(string json, DateTimeOffset now)
-    {
-        var root = JsonNode.Parse(json) as JsonObject;
-        if (Json.Obj(root?["userStatus"]) is not { } userStatus)
-            throw new AntigravityException(AntigravityErrorKind.RpcFailed, "userStatus 필드를 찾을 수 없습니다.");
-
-        var email = Json.Str(userStatus["email"]) ?? Json.Str(userStatus["name"]);
-        var planStatus = Json.Obj(userStatus["planStatus"]);
-        var planInfo = Json.Obj(planStatus?["planInfo"]);
-        var planName = Json.Str(planInfo?["planName"]) ?? Json.Str(planInfo?["teamsTier"]) ?? "Antigravity";
-
-        var windows = new List<UsageWindow>();
-        if (Json.Arr(Json.Obj(userStatus["cascadeModelConfigData"])?["clientModelConfigs"]) is { } configs)
-            windows = ExtractGeminiWindows(configs.OfType<JsonObject>());
-
-        // Fallback to prompt credits if model configs didn't contain quotaInfo
-        if (windows.Count == 0 &&
-            Json.Num(planStatus?["availablePromptCredits"]) is { } available &&
-            Json.Num(planInfo?["monthlyPromptCredits"]) is double monthly && monthly > 0)
+    private static AntigravityQuotaResult Result(IEnumerable<UsageWindow?> windows, DateTimeOffset date) =>
+        new(windows.OfType<UsageWindow>().OrderBy(w => w.Id switch
         {
-            windows.Add(new UsageWindow("antigravity-credits", "Prompt Credits", Math.Clamp(available / monthly, 0, 1), null));
-        }
+            "gemini-5h" => 0,
+            "gemini-weekly" => 1,
+            _ => 2,
+        }).ThenBy(w => w.Id, StringComparer.Ordinal).ToList(), date);
 
-        return new AntigravityQuotaResult(email, planName, windows, now);
+    public static AntigravityQuotaResult? ReadStatusLine(DateTimeOffset enabledAt)
+    {
+        try
+        {
+            using var stream = new FileStream(StatusFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var written = new DateTimeOffset(File.GetLastWriteTimeUtc(stream.SafeFileHandle));
+            if (written < enabledAt || stream.Length >= MaxResultSize) return null;
+
+            using var reader = new StreamReader(stream);
+            var result = ParseStatusLine(reader.ReadToEnd(), written);
+            return result.Windows.Count > 0 ? result : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
+        }
     }
 
-    /// <summary>Groups Gemini buckets (Pro / Flash / other) while avoiding duplicate shared pools.</summary>
-    internal static List<UsageWindow> ExtractGeminiWindows(IEnumerable<JsonObject> configs)
+    public static async Task<AntigravityQuotaResult> FetchQuotaAsync()
     {
-        (string Label, double Rem, DateTimeOffset? Reset)? pro = null;
-        (string Label, double Rem, DateTimeOffset? Reset)? flash = null;
-        var fallback = new List<UsageWindow>();
-
-        foreach (var config in configs)
+        var executable = FindExecutable() ?? throw new InvalidOperationException(
+            "Antigravity CLI를 설치한 뒤 터미널에서 agy를 실행해 주세요.");
+        using var process = new Process
         {
-            if (Json.Str(config["label"]) is not { } label || Json.Obj(config["quotaInfo"]) is not { } quota) continue;
-
-            // Some responses omit remainingFraction when 0.0 (exhausted)
-            var rem = Json.Num(quota["remainingFraction"]) ?? 0.0;
-            var reset = DateParser.ParseIso8601(Json.Str(quota["resetTime"]));
-            var lower = label.ToLowerInvariant();
-
-            if (lower.Contains("gemini"))
+            StartInfo = new ProcessStartInfo(executable)
             {
-                if (lower.Contains("flash"))
-                {
-                    if (flash is null || rem < flash.Value.Rem) flash = ("Gemini Flash", rem, reset);
-                }
-                else if (pro is null || rem < pro.Value.Rem)
-                {
-                    pro = (lower.Contains("pro") ? "Gemini Pro" : label, rem, reset);
-                }
+                ArgumentList = { "usage", "--json" },
+                CreateNoWindow = true,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                RedirectStandardInput = true,
+                StandardOutputEncoding = System.Text.Encoding.UTF8,
+                WorkingDirectory = AppPaths.LocalDir,
             }
-            else
-            {
-                fallback.Add(new UsageWindow(label, label, rem, reset));
-            }
-        }
-
-        var result = new List<UsageWindow>();
-        if (pro is { } p) result.Add(new UsageWindow("ag-gemini-pro", p.Label, p.Rem, p.Reset));
-        if (flash is { } f) result.Add(new UsageWindow("ag-gemini-flash", f.Label, f.Rem, f.Reset));
-
-        if (result.Count == 0)
+        };
+        Directory.CreateDirectory(AppPaths.LocalDir);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        try
         {
-            // No explicit "Gemini" label: show up to 2 unique buckets
-            var seen = new HashSet<string>();
-            foreach (var w in fallback)
-            {
-                if (seen.Add($"{w.RemainingPercent}-{w.ResetsAt?.ToUnixTimeSeconds() ?? 0}")) result.Add(w);
-                if (result.Count >= 2) break;
-            }
+            process.Start();
+            process.StandardInput.Close();
+            var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
+            var errors = process.StandardError.BaseStream.CopyToAsync(Stream.Null, timeout.Token);
+            await Task.WhenAll(process.WaitForExitAsync(timeout.Token), output, errors);
+            if (process.ExitCode != 0 || output.Result.Length >= MaxResultSize)
+                throw new InvalidDataException();
+            return ParseReport(output.Result, DateTimeOffset.UtcNow);
         }
-        return result;
+        catch (OperationCanceledException)
+        {
+            try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+            catch (Exception e) when (e is InvalidOperationException or Win32Exception) { }
+            throw new TimeoutException("Antigravity CLI 조회 시간이 초과되었습니다.");
+        }
+        catch (Exception e) when (e is Win32Exception or IOException or JsonException)
+        {
+            throw new InvalidOperationException(
+                "Antigravity CLI 조회에 실패했습니다. 터미널에서 agy 버전과 Google 로그인을 확인해 주세요.");
+        }
+    }
+
+    private static string? FindExecutable()
+    {
+        var installedDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "agy", "bin");
+        return new[] { installedDir }
+            .Concat((Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
+                .Select(path => Environment.ExpandEnvironmentVariables(path.Trim().Trim('"'))))
+            .Where(Path.IsPathFullyQualified)
+            .Select(path => Path.Combine(path, "agy.exe"))
+            .FirstOrDefault(File.Exists);
     }
 }
