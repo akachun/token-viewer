@@ -25,7 +25,10 @@ public sealed class ProviderCardViewModel
         NeedsLogin = snapshot.AuthStatus.State is AuthState.SignedOut or AuthState.Expired;
         IsLoading = snapshot.IsLoading;
         ErrorMessage = snapshot.ErrorMessage;
-        LastUpdatedText = snapshot.LastUpdated is { } t ? $"업데이트: {t.ToLocalTime():HH:mm}" : null;
+        if (snapshot.LastUpdated is { } t)
+            LastUpdatedText = p == ProviderType.Gemini
+                ? $"마지막 수신 {t.ToLocalTime():g}"
+                : $"업데이트: {t.ToLocalTime():HH:mm}";
 
         var metric = settings.MetricMode;
         Windows = snapshot.Windows.Select(w => new WindowRowViewModel(
@@ -54,6 +57,8 @@ public sealed class ProviderCardViewModel
     public bool NeedsLogin { get; }
     public bool IsLoading { get; }
     public string? ErrorMessage { get; }
+    public string LoginButtonText => Provider == ProviderType.Gemini ? "연결" : "로그인";
+    public string SignOutButtonText => Provider == ProviderType.Gemini ? "연결 해제" : "로그아웃";
     public string? LastUpdatedText { get; }
     public IReadOnlyList<WindowRowViewModel> Windows { get; }
     public bool HasNoWindows { get; }

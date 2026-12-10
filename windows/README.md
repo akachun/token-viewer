@@ -2,11 +2,13 @@
 
 **Codex (OpenAI)**, **Claude (Anthropic)**, **Gemini (Google)** 구독 잔여량을 Windows 작업 표시줄 트레이에서 모니터링하는 C# / WPF 앱입니다. macOS Swift 앱(`../Sources`)과 기능은 같고, 코드는 별도입니다.
 
+[릴리스 설치 및 Antigravity CLI 연동 가이드](../README.md#설치)를 참고하세요. Windows ZIP에는 자동 표시 설정에 사용하는 `antigravity-status.ps1`이 포함됩니다.
+
 ## 요구 사항
 
 - Windows 10 1809 이상 / Windows 11 (x64 또는 ARM64)
 - [.NET 10 SDK](https://dotnet.microsoft.com/download) (빌드할 때만 필요하고, 배포한 exe는 런타임을 포함합니다)
-- Microsoft Edge WebView2 런타임 (Windows 11에는 기본 설치되어 있습니다. 없으면 [Evergreen 런타임](https://go.microsoft.com/fwlink/p/?LinkId=2124703)을 설치하세요)
+- Codex·Claude 로그인용 Microsoft Edge WebView2 런타임 (Windows 11에는 기본 설치되어 있습니다. 없으면 [Evergreen 런타임](https://go.microsoft.com/fwlink/p/?LinkId=2124703)을 설치하세요)
 
 ## 빌드 및 실행
 
@@ -24,7 +26,7 @@ macOS에서는 Core 테스트를 실행하고 WPF 프로젝트를 컴파일하�
 
 ```
 windows/
-  src/TokenViewer.Core/    UI 비의존 로직 (net10.0): 모델, 3개 프로바이더, 파서, OAuth, 알림 판정
+  src/TokenViewer.Core/    UI 비의존 로직 (net10.0): 모델, 3개 프로바이더, 파서, CLI 연동, 알림 판정
   src/TokenViewer.App/     WPF 앱 (net10.0-windows): 트레이, 팝업, 설정, 로그인 창, Windows 서비스
   tests/TokenViewer.Core.Tests/
 ```
@@ -38,7 +40,6 @@ windows/
 | WKWebsiteDataStore | `%LOCALAPPDATA%\TokenViewer\WebView2` |
 | `UNUserNotification` | 트레이 알림 (Windows 토스트로 표시) |
 | `SMAppService` | `HKCU\...\CurrentVersion\Run` |
-| `ps` / `lsof` | WMI `Win32_Process` / `GetExtendedTcpTable` |
 
 ## macOS 버전과 다른 점
 

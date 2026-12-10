@@ -15,7 +15,7 @@ struct ProvidersSettingsView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("AI 구독 계정 및 상태바 표시 순서")
                         .font(.system(size: 13, weight: .semibold))
-                    Text("각 AI 서비스에 앱 내에서 독립적으로 로그인하고, 상태바 표시 여부 및 순서를 조정할 수 있습니다.")
+                    Text("각 AI 서비스를 연결하고, 상태바 표시 여부 및 순서를 조정할 수 있습니다.")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }
@@ -103,20 +103,20 @@ struct ProvidersSettingsView: View {
                     .help("상태바에 \(provider.displayName) 표시 여부")
 
                 if snapshot.authStatus.isAuthenticated {
-                    Button("재인증") {
+                    Button(provider == .gemini ? "연결 설정" : "재인증") {
                         viewModel.startLogin(for: provider)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
 
-                    Button("로그아웃") {
+                    Button(provider == .gemini ? "연결 해제" : "로그아웃") {
                         Task { await viewModel.signOut(provider) }
                     }
                     .buttonStyle(.bordered)
                     .tint(.red)
                     .controlSize(.small)
                 } else {
-                    Button("로그인") {
+                    Button(provider == .gemini ? "연결" : "로그인") {
                         viewModel.startLogin(for: provider)
                     }
                     .buttonStyle(.borderedProminent)

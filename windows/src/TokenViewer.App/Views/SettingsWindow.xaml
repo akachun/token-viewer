@@ -13,7 +13,7 @@
                 <StackPanel Margin="12">
                     <TextBlock Text="AI 구독 계정 및 트레이 표시 순서" FontSize="15" FontWeight="SemiBold" />
                     <TextBlock Margin="0,4,0,12" Opacity="0.7" TextWrapping="Wrap"
-                               Text="각 AI 서비스에 앱 내에서 독립적으로 로그인하고, 트레이 아이콘 표시 여부와 순서를 조정할 수 있습니다. 순서는 아이콘을 만드는 순서이며, 실제 위치는 Windows가 정합니다(아이콘을 끌어서 옮길 수 있습니다)." />
+                               Text="각 AI 서비스를 연결하고, 트레이 아이콘 표시 여부와 순서를 조정할 수 있습니다. 순서는 아이콘을 만드는 순서이며, 실제 위치는 Windows가 정합니다(아이콘을 끌어서 옮길 수 있습니다)." />
 
                     <ItemsControl ItemsSource="{Binding ProviderRows}">
                         <ItemsControl.ItemTemplate>
@@ -35,7 +35,7 @@
                                             <TextBlock Text="{Binding StatusText}" Opacity="0.7" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="320" />
                                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                                                 <Button Content="{Binding LoginButtonText}" Command="{Binding LoginCommand}" Padding="10,3" Margin="0,0,4,0" />
-                                                <Button Content="로그아웃" Command="{Binding SignOutCommand}" IsEnabled="{Binding IsAuthenticated}" Padding="10,3" />
+                                                <Button Content="{Binding SignOutButtonText}" Command="{Binding SignOutCommand}" IsEnabled="{Binding IsAuthenticated}" Padding="10,3" />
                                             </StackPanel>
                                         </DockPanel>
                                         <Expander Header="고급: 수동 토큰/세션 쿠키 입력" Margin="0,8,0,0" Visibility="{Binding ManualTokenVisibility}">

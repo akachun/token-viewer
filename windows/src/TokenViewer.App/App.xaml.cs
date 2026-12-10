@@ -40,7 +40,6 @@ public partial class App : Application
         var settings = new SettingsStore(AppPaths.SettingsFile).Load();
         _state = new JsonKeyValueStore(AppPaths.StateFile);
         var credentials = new CredentialManagerStore();
-        var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
 
         _bridge = new WebView2SessionBridge(AppPaths.WebViewDataDir);
         await _bridge.InitializeAsync();
@@ -51,16 +50,11 @@ public partial class App : Application
                 "TokenViewer", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
 
-        var antigravity = new AntigravityQuotaService(
-            new WindowsLanguageServerProbe(),
-            WindowsLanguageServerProbe.CreateLocalhostHttpClient());
-        var oauth = new GoogleOAuthService(http, new ShellBrowserLauncher());
-
         _monitor = new UsageMonitorViewModel(
             settings,
             new CodexProvider(_bridge, credentials, _state),
             new ClaudeProvider(_bridge, credentials, _state),
-            new GeminiProvider(credentials, _state, http, oauth, antigravity));
+            new GeminiProvider(credentials, _state));
 
         _popup = new PopupWindow(_monitor, OpenSettings, Quit);
         _tray = new TrayIconManager(_monitor, () => _popup.Toggle(), OpenSettings, Quit);

@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Owns the macOS NSStatusItem, NSPopover, Settings window, and per-provider Login windows.
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var statusItem: NSStatusItem!
     private var popover: NSPopover!
     private var settingsWindow: NSWindow?
@@ -188,7 +188,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func refreshAllMenuAction() {
-        Task { await viewModel.refreshAll() }
+        Task { await viewModel.refreshAll(userInitiated: true) }
     }
 
     @objc private func openSettingsMenuAction() {
@@ -244,24 +244,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         case .gemini:
             if let existing = geminiAuthWindow {
-                existing.close()
+                existing.makeKeyAndOrderFront(nil)
+                return
             }
             let authView = GeminiAuthView(
                 geminiProvider: viewModel.geminiProvider,
                 onComplete: { [weak self] in
-                    self?.geminiAuthWindow?.close()
+                    let window = self?.geminiAuthWindow
                     self?.geminiAuthWindow = nil
+                    window?.close()
                     self?.viewModel.handleLoginCompleted(for: .gemini)
                 },
                 onCancel: { [weak self] in
                     self?.geminiAuthWindow?.close()
-                    self?.geminiAuthWindow = nil
-                    self?.viewModel.handleLoginCancelled(for: .gemini)
                 }
             )
             let hosting = NSHostingController(rootView: authView)
             let win = NSWindow(contentViewController: hosting)
-            win.title = "Gemini (Google) 인증 — TokenViewer"
+            win.title = "Antigravity CLI 연결 — TokenViewer"
+            win.delegate = self
             win.styleMask = [.titled, .closable]
             win.center()
             win.isReleasedWhenClosed = false
@@ -271,4 +272,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             win.makeKeyAndOrderFront(nil)
         }
     }
+    func windowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === geminiAuthWindow else { return }
+        geminiAuthWindow = nil
+        viewModel.handleLoginCancelled(for: .gemini)
+    }
+
 }

@@ -74,7 +74,7 @@ struct PopoverView: View {
             .help("잔여량 / 사용량 표시 전환")
 
             Button {
-                Task { await viewModel.refreshAll() }
+                Task { await viewModel.refreshAll(userInitiated: true) }
             } label: {
                 Image(systemName: "arrow.clockwise")
                     .font(.system(size: 12, weight: .medium))

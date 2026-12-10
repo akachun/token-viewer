@@ -73,7 +73,7 @@ public sealed partial class UsageMonitorViewModel : ObservableObject
         else await RefreshAllAsync();
     }
 
-    public async Task RefreshAllAsync()
+    public async Task RefreshAllAsync(bool userInitiated = false)
     {
         if (Settings.DemoModeEnabled)
         {
@@ -84,7 +84,7 @@ public sealed partial class UsageMonitorViewModel : ObservableObject
         IsRefreshingAll = true;
         try
         {
-            await Task.WhenAll(ProviderTypeExtensions.All.Select(RefreshAsync));
+            await Task.WhenAll(ProviderTypeExtensions.All.Select(type => RefreshAsync(type, userInitiated)));
         }
         finally
         {
@@ -92,11 +92,17 @@ public sealed partial class UsageMonitorViewModel : ObservableObject
         }
     }
 
-    public async Task RefreshAsync(ProviderType type)
+    public async Task RefreshAsync(ProviderType type, bool userInitiated = true)
     {
         if (Settings.DemoModeEnabled)
         {
             ApplyDemoSnapshots();
+            return;
+        }
+
+        if (type == ProviderType.Gemini)
+        {
+            await RefreshGeminiAsync(userInitiated);
             return;
         }
 
@@ -141,6 +147,50 @@ public sealed partial class UsageMonitorViewModel : ObservableObject
         }
     }
 
+    private bool _refreshingGemini;
+
+    private async Task RefreshGeminiAsync(bool userInitiated)
+    {
+        if (_refreshingGemini) return;
+
+        var previous = Snapshot(ProviderType.Gemini);
+        var cached = Gemini.CachedUsage();
+        if (!userInitiated || !cached.AuthStatus.IsAuthenticated)
+        {
+            if (previous.AuthStatus.State == AuthState.Authenticating || cached.LastUpdated == previous.LastUpdated
+                && cached.AuthStatus == previous.AuthStatus) return;
+            SetSnapshot(cached);
+            if (previous.LastUpdated is not null) NotifyGeminiIfChanged(previous, cached);
+            return;
+        }
+
+        _refreshingGemini = true;
+        SetSnapshot(cached with { IsLoading = true });
+        try
+        {
+            var updated = await Gemini.FetchUsageAsync();
+            if (!Snapshot(ProviderType.Gemini).IsLoading) return;
+            SetSnapshot(updated);
+            NotifyGeminiIfChanged(previous, updated);
+        }
+        catch (Exception e)
+        {
+            if (Snapshot(ProviderType.Gemini).IsLoading)
+                SetSnapshot(cached with { ErrorMessage = e.Message });
+        }
+        finally
+        {
+            _refreshingGemini = false;
+        }
+    }
+
+    private void NotifyGeminiIfChanged(ProviderUsageSnapshot previous, ProviderUsageSnapshot updated)
+    {
+        if (previous.Windows.SequenceEqual(updated.Windows)) return;
+        foreach (var alert in _alerts.Evaluate(updated, Settings))
+            Notify?.Invoke(alert);
+    }
+
     public void StartLogin(ProviderType type)
     {
         SetSnapshot(Snapshot(type) with { AuthStatus = AuthStatus.Authenticating, ErrorMessage = null });
@@ -151,6 +201,11 @@ public sealed partial class UsageMonitorViewModel : ObservableObject
 
     public async void HandleLoginCancelled(ProviderType type)
     {
+        if (type == ProviderType.Gemini)
+        {
+            if (!_refreshingGemini) SetSnapshot(Gemini.CachedUsage());
+            return;
+        }
         if (await _providers[type].HasStoredSessionAsync()) return;
         var current = Snapshot(type);
         if (current.AuthStatus.State == AuthState.Authenticating)

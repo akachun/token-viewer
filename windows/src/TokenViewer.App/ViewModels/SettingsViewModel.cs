@@ -136,7 +136,10 @@ public sealed partial class ProviderSettingsRow : ObservableObject
 
     public string StatusText => _monitor.Snapshot(Provider).AuthStatus.StatusText;
     public bool IsAuthenticated => _monitor.Snapshot(Provider).AuthStatus.IsAuthenticated;
-    public string LoginButtonText => IsAuthenticated ? "재인증" : "로그인";
+    public string LoginButtonText => Provider == ProviderType.Gemini
+        ? IsAuthenticated ? "연결 설정" : "연결"
+        : IsAuthenticated ? "재인증" : "로그인";
+    public string SignOutButtonText => Provider == ProviderType.Gemini ? "연결 해제" : "로그아웃";
 
     public bool SupportsManualToken => Provider is ProviderType.Codex or ProviderType.Claude;
     public Visibility ManualTokenVisibility => SupportsManualToken ? Visibility.Visible : Visibility.Collapsed;

@@ -161,9 +161,3 @@ public sealed class InMemoryCredentialStore : ICredentialStore
     public string? Load(string account) => _items.GetValueOrDefault(account);
     public void Delete(string account) => _items.Remove(account);
 }
-
-public sealed class ShellBrowserLauncher : IBrowserLauncher
-{
-    public void Open(string url) =>
-        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
-}
